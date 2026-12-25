@@ -72,6 +72,13 @@ flowchart TD
 
 ---
 
+## ⚠️ Good to know
+
+- Without a working OpenAI key, the chat and briefings are answered by fixed rules that read the same board data. These answers are labelled, do not filter by date and cannot ask follow-up questions.
+- The app has no sign-in. Anyone with the link can see the board data and use the OpenAI key, so restrict sharing and set a spending limit.
+
+---
+
 ## 🚀 Quickstart & Local Setup
 
 ### 1. Clone or Open the Repository
@@ -136,7 +143,6 @@ DEAL_FUNNEL_BOARD_ID = 5030968342
 ## 📁 Repository Structure
 
 ```
-├── .env                           # Environment configuration
 ├── .env.example                   # Environment template
 ├── .streamlit/
 │   └── config.toml                # Streamlit UI theme and server configuration

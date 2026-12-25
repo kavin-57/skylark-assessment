@@ -99,35 +99,6 @@ if "chat_history" not in st.session_state:
 if "briefing_text" not in st.session_state:
     st.session_state.briefing_text = None
 
-# Sidebar Configuration - Clean & Executive (No Credentials Exposed)
-with st.sidebar:
-    st.image("https://images.unsplash.com/photo-1508614589041-895b88991e3e?w=200&auto=format&fit=crop&q=80", width=180)
-    st.title("🚁 System Cockpit")
-    
-    st.markdown("""
-    <div class="status-card">
-        <div style="color:#10B981; font-weight:600; font-size:0.85rem;">● SYSTEM OPERATIONAL</div>
-        <div style="color:#94A3B8; font-size:0.75rem;">Monday.com REST API Connected</div>
-        <div style="color:#94A3B8; font-size:0.75rem;">LangChain BI Engine Active</div>
-    </div>
-    """, unsafe_allow_html=True)
-
-    st.subheader("📋 Connected Boards")
-    st.markdown(f"- **Work Orders**: `Board #{WORK_ORDER_BOARD_ID}`\n- **Deal Funnel**: `Board #{DEAL_FUNNEL_BOARD_ID}`")
-
-    st.subheader("🧠 Model Selection")
-    model_choice = st.selectbox("AI Intelligence Model", ["gpt-4o-mini", "gpt-4o"], index=0)
-
-    st.markdown("<br>", unsafe_allow_html=True)
-    if st.button("🔄 Sync Live Monday Data", use_container_width=True):
-        clear_cache()
-        st.success("Refreshed live Monday.com boards cache!")
-        st.rerun()
-
-    st.markdown("---")
-    st.caption("🚁 **Skylark Drones BI Agent** v2.0")
-    st.caption("Enterprise Decision Cockpit")
-
 # Fetch and Clean Board Data
 @st.cache_data(ttl=300, show_spinner="Syncing live boards from Monday.com...")
 def load_datasets():
@@ -150,13 +121,45 @@ except Exception as e:
     pipe_m, wo_m, synthesis = {}, {}, {}
     sync_time = "Error"
 
+# Sidebar Configuration - Clean & Executive (No Credentials Exposed)
+with st.sidebar:
+    st.image("https://images.unsplash.com/photo-1508614589041-895b88991e3e?w=200&auto=format&fit=crop&q=80", width=180)
+    st.title("🚁 System Cockpit")
+    
+    if load_success:
+        st.success("Monday.com data loaded")
+    else:
+        st.error("Monday.com not connected")
+    if not OPENAI_API_KEY:
+        st.info("No OpenAI key: answers use built-in rules")
+
+    st.subheader("📋 Connected Boards")
+    st.markdown(f"- **Work Orders**: `Board #{WORK_ORDER_BOARD_ID}`\n- **Deal Funnel**: `Board #{DEAL_FUNNEL_BOARD_ID}`")
+
+    st.subheader("🧠 Model Selection")
+    model_choice = st.selectbox("AI Intelligence Model", ["gpt-4o-mini", "gpt-4o"], index=0)
+
+    st.markdown("<br>", unsafe_allow_html=True)
+    if st.button("🔄 Sync Live Monday Data", width="stretch"):
+        clear_cache()
+        st.cache_data.clear()
+        st.success("Refreshed live Monday.com boards cache!")
+        st.rerun()
+
+    st.markdown("---")
+    st.caption("🚁 **Skylark Drones BI Agent** v2.0")
+    st.caption("Enterprise Decision Cockpit")
+
 # App Header
 col_head1, col_head2 = st.columns([3, 1])
 with col_head1:
     st.title("🚁 Skylark Drones — Business Intelligence Agent")
     st.markdown("Dynamic conversational BI and executive decision cockpit powered by live **Monday.com** integrations.")
 with col_head2:
-    st.markdown(f"<div style='text-align:right;'><span class='badge-live'>● LIVE CONNECTED</span><br><span class='badge-sync'>Synced: {sync_time}</span></div>", unsafe_allow_html=True)
+    st.markdown(f"<div style='text-align:right;'><span class='badge-sync'>Synced: {sync_time}</span></div>", unsafe_allow_html=True)
+
+if not load_success:
+    st.stop()
 
 # Top KPI Summary Cards
 if load_success:
@@ -229,16 +232,16 @@ with tab_chat:
     st.markdown("**⚡ Quick Founder Queries:**")
     qp1, qp2, qp3, qp4 = st.columns(4)
     with qp1:
-        if st.button("🌱 How's our Renewables pipeline looking?", use_container_width=True):
+        if st.button("🌱 How's our Renewables pipeline looking?", width="stretch"):
             st.session_state.selected_prompt = "How is our pipeline looking for the Renewables sector this quarter?"
     with qp2:
-        if st.button("⛏️ Mining Sector Revenue & Delivery", use_container_width=True):
+        if st.button("⛏️ Mining Sector Revenue & Delivery", width="stretch"):
             st.session_state.selected_prompt = "What is our total revenue, billing realization, and work order status in the Mining sector?"
     with qp3:
-        if st.button("🚨 Stuck Projects & Financial Risk", use_container_width=True):
+        if st.button("🚨 Stuck Projects & Financial Risk", width="stretch"):
             st.session_state.selected_prompt = "Which work orders are stuck or paused in execution and what is their financial exposure?"
     with qp4:
-        if st.button("💰 Cash Flow & Overdue AR", use_container_width=True):
+        if st.button("💰 Cash Flow & Overdue AR", width="stretch"):
             st.session_state.selected_prompt = "Give me a breakdown of our total Accounts Receivable (AR) and top overdue client accounts."
 
     # Render Chat History
@@ -310,7 +313,7 @@ with tab_dash:
                     margin=dict(l=20, r=20, t=40, b=20),
                     legend=dict(title=None, orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
                 )
-                st.plotly_chart(fig_sec, use_container_width=True)
+                st.plotly_chart(fig_sec, width="stretch")
 
         with r1_col2:
             st.markdown("#### 🔄 Cross-Board Commercial & Cash Funnel")
@@ -330,7 +333,7 @@ with tab_dash:
                     paper_bgcolor="#0F172A",
                     margin=dict(l=20, r=20, t=40, b=20)
                 )
-                st.plotly_chart(fig_funnel, use_container_width=True)
+                st.plotly_chart(fig_funnel, width="stretch")
 
         r2_col1, r2_col2 = st.columns(2)
 
@@ -351,7 +354,7 @@ with tab_dash:
                     "Not Started / Pending": "#F59E0B",
                     "Other": "#64748B"
                 },
-                title="Delivery Health Distribution across 176 Work Orders"
+                title=f"Delivery Health Distribution across {len(wo_df)} Work Orders"
             )
             fig_exec.update_layout(
                 template="plotly_dark",
@@ -359,7 +362,7 @@ with tab_dash:
                 paper_bgcolor="#0F172A",
                 margin=dict(l=20, r=20, t=40, b=20)
             )
-            st.plotly_chart(fig_exec, use_container_width=True)
+            st.plotly_chart(fig_exec, width="stretch")
 
         with r2_col2:
             st.markdown("#### 💵 Revenue vs Billed vs Collected by Sector")
@@ -381,7 +384,7 @@ with tab_dash:
                     margin=dict(l=20, r=20, t=40, b=20),
                     legend=dict(title=None, orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
                 )
-                st.plotly_chart(fig_rev, use_container_width=True)
+                st.plotly_chart(fig_rev, width="stretch")
 
         st.markdown("#### ⚠️ Top Overdue Accounts Receivable (Pending Cash Inflow)")
         top_ar = wo_m.get("top_ar_df", pd.DataFrame())
@@ -392,7 +395,7 @@ with tab_dash:
                     "billed_value_incl_gst": "₹{:,.2f}",
                     "collected_amount_incl_gst": "₹{:,.2f}"
                 }),
-                use_container_width=True,
+                width="stretch",
                 hide_index=True
             )
 
@@ -416,7 +419,7 @@ with tab_lead:
         )
     with c_b2:
         st.markdown("<br>", unsafe_allow_html=True)
-        generate_btn = st.button("🚀 Generate Executive Update", use_container_width=True)
+        generate_btn = st.button("🚀 Generate Executive Update", width="stretch")
 
     if generate_btn:
         with st.spinner("Compiling cross-board analytics and generating leadership briefing..."):
@@ -435,7 +438,7 @@ with tab_lead:
                 data=st.session_state.briefing_text,
                 file_name="skylark_leadership_update.md",
                 mime="text/markdown",
-                use_container_width=True
+                width="stretch"
             )
         with c_exp2:
             st.download_button(
@@ -443,7 +446,7 @@ with tab_lead:
                 data=st.session_state.briefing_text,
                 file_name="skylark_leadership_update.txt",
                 mime="text/plain",
-                use_container_width=True
+                width="stretch"
             )
 
 # ==========================================
@@ -491,7 +494,7 @@ with tab_data:
                 "billed_value_incl_gst", "collected_amount_incl_gst",
                 "accounts_receivable", "software_platform"
             ]
-            st.dataframe(filtered_wo[display_cols], use_container_width=True)
+            st.dataframe(filtered_wo[display_cols], width="stretch")
 
         else:
             st.markdown(f"**Deal Funnel Data** ({len(deals_df)} items from Monday.com Board ID: `{DEAL_FUNNEL_BOARD_ID}`)")
@@ -516,4 +519,4 @@ with tab_data:
                 "deal_status_clean", "pipeline_stage", "closure_probability",
                 "deal_value_inr", "weighted_deal_value_inr", "product_solution_type"
             ]
-            st.dataframe(filtered_deals[deal_display_cols], use_container_width=True)
+            st.dataframe(filtered_deals[deal_display_cols], width="stretch")

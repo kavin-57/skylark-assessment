@@ -109,17 +109,18 @@ def fetch_raw_board_data(board_id: int, api_key: Optional[str] = None) -> Tuple[
           }}
         }}
         """
+        # A failed page must not pass as complete data.
         try:
             resp_next = requests.post(MONDAY_API_URL, json={"query": query_next}, headers=headers, timeout=30)
-            if resp_next.status_code == 200:
-                data_next = resp_next.json()
-                next_page = data_next.get("data", {}).get("next_items_page", {})
-                items.extend(next_page.get("items", []))
-                cursor = next_page.get("cursor")
-            else:
-                break
-        except Exception:
-            break
+            resp_next.raise_for_status()
+            data_next = resp_next.json()
+        except (requests.exceptions.RequestException, ValueError) as e:
+            raise MondayAPIError(f"Could not fetch the next page from Monday.com: {e}")
+        if data_next.get("errors"):
+            raise MondayAPIError(f"Monday.com GraphQL error: {data_next['errors'][0].get('message')}")
+        next_page = data_next["data"]["next_items_page"]
+        items.extend(next_page.get("items", []))
+        cursor = next_page.get("cursor")
 
     return board_name, columns, items
 

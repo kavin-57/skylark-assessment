@@ -12,7 +12,6 @@ from typing import Dict, Any, List, Optional
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 from langchain_core.messages import SystemMessage, HumanMessage, AIMessage, ToolMessage
-from openai import RateLimitError, AuthenticationError, APIError
 from backend.config import OPENAI_API_KEY, OPENAI_MODEL
 from backend.monday_client import get_live_boards_data
 from backend.data_resilience import get_normalized_datasets
@@ -305,225 +304,167 @@ Behavior & Guidelines:
 - Always highlight operational risks (e.g. stuck projects, high unbilled backlog, overdue AR) when relevant.
 """
 
-def fallback_deterministic_synthesizer(user_query: str) -> str:
-    """
-    Intelligent deterministic synthesis engine that executes precise analytics
-    and produces founder-grade structured markdown reports even if LLM API credits are exhausted.
-    """
-    q = user_query.lower()
+SECTOR_WORDS = {
+    "renewables": ["Renewables"], "renewable": ["Renewables"], "solar": ["Renewables"], "wind": ["Renewables"],
+    "mining": ["Mining"], "railways": ["Railways"], "railway": ["Railways"], "rail": ["Railways"],
+    "powerline": ["Powerline"], "construction": ["Construction"], "dsp": ["DSP (Drone Service Provider)"],
+    "energy": ["Renewables", "Powerline"],
+}
+
+
+def _words(text: str) -> set:
+    """Whole words only, so that "ar" does not match "are" or "year"."""
+    return set(re.findall(r"[a-z]+", text.lower()))
+
+
+def _load_metrics():
     data = _get_active_datasets()
-    wo_df = data["work_orders_df"]
-    deals_df = data["deals_df"]
-    
-    pipe_m = calculate_pipeline_metrics(deals_df)
-    wo_m = calculate_work_order_metrics(wo_df)
-    synthesis = get_cross_board_synthesis(deals_df, wo_df)
+    return (data,
+            calculate_pipeline_metrics(data["deals_df"]),
+            calculate_work_order_metrics(data["work_orders_df"]))
 
-    # 1. Pipeline & Sectoral Queries
-    if any(k in q for k in ["pipeline", "renewables", "mining", "energy", "railway", "powerline", "sector", "deals"]):
-        # Identify specific sector if mentioned
-        target_sector = None
-        for s in ["renewables", "mining", "railways", "powerline", "construction", "dsp"]:
-            if s in q:
-                target_sector = s.capitalize()
-                break
 
-        if target_sector:
-            sector_deals = deals_df[deals_df["sector"].astype(str).str.lower().str.contains(target_sector.lower())]
-            sector_wo = wo_df[wo_df["sector"].astype(str).str.lower().str.contains(target_sector.lower())]
-            
-            open_pipe = sector_deals[sector_deals["deal_status_clean"] == "Open"]["deal_value_inr"].sum()
-            weighted_pipe = sector_deals[sector_deals["deal_status_clean"] == "Open"]["weighted_deal_value_inr"].sum()
-            won_deals_val = sector_deals[sector_deals["deal_status_clean"] == "Won"]["deal_value_inr"].sum()
-            
-            wo_tcv = sector_wo["order_value_incl_gst"].sum()
-            wo_billed = sector_wo["billed_value_incl_gst"].sum()
-            wo_collected = sector_wo["collected_amount_incl_gst"].sum()
-            wo_ar = sector_wo["accounts_receivable"].sum()
+def _sector_section(sector: str) -> str:
+    data, _, _ = _load_metrics()
+    deals = data["deals_df"][data["deals_df"]["sector"] == sector]
+    work = data["work_orders_df"][data["work_orders_df"]["sector"] == sector]
+    open_deals = deals[deals["deal_status_clean"] == "Open"]
+    tcv = work["order_value_incl_gst"].sum()
+    billed = work["billed_value_incl_gst"].sum()
+    collected = work["collected_amount_incl_gst"].sum()
+    status = work["execution_status_category"].value_counts()
+    status_text = ", ".join(f"{count} {name.lower()}" for name, count in status.items()) or "none"
+    money = format_currency_inr
+    return f"""### {sector}
 
-            return f"""### 🎯 Sector Deep-Dive: **{target_sector}**
+| Metric | Value |
+| :--- | :--- |
+| Open pipeline | {money(open_deals["deal_value_inr"].sum())} ({len(open_deals)} deals) |
+| Weighted pipeline | {money(open_deals["weighted_deal_value_inr"].sum())} |
+| Deals won | {money(deals[deals["deal_status_clean"] == "Won"]["deal_value_inr"].sum())} |
+| Contracted work orders | {money(tcv)} ({len(work)} orders) |
+| Billed | {money(billed)} ({round(billed / tcv * 100, 1) if tcv else 0}% of contracted) |
+| Collected | {money(collected)} ({round(collected / billed * 100, 1) if billed else 0}% of billed) |
+| Accounts receivable | {money(work["accounts_receivable"].sum())} |
 
-#### 📌 Executive Summary
-The **{target_sector}** sector represents **{format_currency_inr(open_pipe)}** in open pipeline value (**{format_currency_inr(weighted_pipe)}** probability-weighted) across **{len(sector_deals[sector_deals['deal_status_clean'] == 'Open'])}** active deals. On project delivery, Skylark has contracted **{format_currency_inr(wo_tcv)}** across **{len(sector_wo)}** work orders, realizing **{format_currency_inr(wo_collected)}** in cash collections to date.
-
----
-
-#### 📊 {target_sector} Performance Breakdown
-
-| Metric | Amount (INR) | Details |
-| :--- | :--- | :--- |
-| **Active Open Pipeline** | **{format_currency_inr(open_pipe)}** | {len(sector_deals[sector_deals['deal_status_clean'] == 'Open'])} open opportunities |
-| **Weighted Pipeline** | **{format_currency_inr(weighted_pipe)}** | Risk-adjusted closure projection |
-| **Historical Deals Won** | **{format_currency_inr(won_deals_val)}** | Closed-won pipeline revenue |
-| **Contracted Work Orders (TCV)** | **{format_currency_inr(wo_tcv)}** | Total PO/LOI contract value |
-| **Billed Revenue** | **{format_currency_inr(wo_billed)}** | {round((wo_billed / wo_tcv * 100), 1) if wo_tcv else 0}% billing realization |
-| **Cash Collected** | **{format_currency_inr(wo_collected)}** | {round((wo_collected / wo_billed * 100), 1) if wo_billed else 0}% collection efficiency |
-| **Outstanding AR** | **{format_currency_inr(wo_ar)}** | Pending customer receivables |
-
----
-
-#### 💡 Strategic Insights & Key Takeaways
-1. **Pipeline Velocity**: High-priority deals in {target_sector} should be prioritized for proposal closures to capitalize on current quarter conversions.
-2. **Billing & Collections**: Uncollected accounts receivable in {target_sector} stand at **{format_currency_inr(wo_ar)}**. Priority follow-ups recommended.
-3. **Execution Delivery**: Ongoing work orders require tight milestone tracking to ensure fast invoice generation upon data delivery.
-
-> ⚠️ **Data Quality Notice**: {data['deals_diagnostics']['deals_missing_close_date']} deal records in Deal Funnel lack explicit target closure dates. Projections assume current fiscal cycle.
+Work order status: {status_text}.
 """
-        else:
-            # General Sector Overview
-            sector_df = pipe_m.get("sector_summary_df", pd.DataFrame())
-            rows_md = ""
-            for _, r in sector_df.head(6).iterrows():
-                rows_md += f"| **{r['sector']}** | {r['total_value_fmt']} | {r['weighted_value_fmt']} | {r['deal_count']} |\n"
 
-            return f"""### 📊 Overall Pipeline Health & Sector Breakdown
 
-#### 📌 Executive Key Takeaways
-- **Total Open Pipeline**: **{pipe_m['total_open_pipeline_val_fmt']}** across **{pipe_m['open_deals_count']}** open opportunities.
-- **Weighted Pipeline Value**: **{pipe_m['weighted_open_pipeline_val_fmt']}** based on closure probability models.
-- **Historical Deals Won**: **{pipe_m['won_val_fmt']}** with an overall win rate of **{pipe_m['win_rate_count_pct']}%**.
-- **Average Deal Size**: **{pipe_m['avg_deal_size_fmt']}**.
+def _pipeline_section() -> str:
+    data, pipe, _ = _load_metrics()
+    rows = "".join(
+        f"| {r['sector']} | {r['total_value_fmt']} | {r['weighted_value_fmt']} | {r['deal_count']} |\n"
+        for _, r in pipe["sector_summary_df"].head(8).iterrows())
+    missing = data["deals_diagnostics"]["deals_missing_close_date"]
+    return f"""### Sales pipeline
 
----
+- Open pipeline: **{pipe['total_open_pipeline_val_fmt']}** across {pipe['open_deals_count']} deals
+- Weighted by probability: **{pipe['weighted_open_pipeline_val_fmt']}**
+- Deals won: {pipe['won_val_fmt']} (win rate {pipe['win_rate_count_pct']}% by count)
 
-#### 📈 Sector-Wise Pipeline Distribution
-
-| Sector Vertical | Total Pipeline | Weighted Value | Open Deals |
+| Sector | Open value | Weighted | Deals |
 | :--- | :--- | :--- | :--- |
-{rows_md}
-
----
-
-#### 💡 Strategic Founder Recommendations
-- **Mining and Renewables** dominate both pipeline volume and execution volume at Skylark Drones. Focus sales enablement on high-margin software bundle upsells (Spectra + DMO).
-- Ensure KAM owners push negotiation-stage leads into LOI/PO generation before end of quarter.
-
-> ℹ️ *Source: Live sync from Monday.com Deal Funnel board (ID: 5030968342)*
+{rows}
+{missing} deal records have no expected close date.
 """
 
-    # 2. Financial & Revenue Queries
-    elif any(k in q for k in ["revenue", "financial", "billed", "collected", "ar", "cash", "receivable", "billing", "gst"]):
-        top_ar_df = wo_m.get("top_ar_df", pd.DataFrame())
-        ar_rows = ""
-        for _, r in top_ar_df.head(5).iterrows():
-            ar_rows += f"| **{r['customer_code']}** ({r['project_name']}) | {r['sector']} | {r['owner']} | **{format_currency_inr(r['accounts_receivable'])}** | {'🔴 Priority' if r['is_priority_ar'] else 'Standard'} |\n"
 
-        return f"""### 💰 Financial & Revenue Health Overview
+def _finance_section() -> str:
+    _, _, wo = _load_metrics()
+    rows = "".join(
+        f"| {r['customer_code']} ({r['project_name']}) | {r['sector']} | {r['owner']} | "
+        f"{format_currency_inr(r['accounts_receivable'])} |\n"
+        for _, r in wo["top_ar_df"].head(5).iterrows())
+    return f"""### Revenue and cash
 
-#### 📌 Executive Summary
-Skylark Drones has generated a cumulative **{wo_m['total_contract_value_fmt']}** in total contracted Work Order Value (Incl GST), with **{wo_m['total_billed_fmt']}** in billed invoices and **{wo_m['total_collected_fmt']}** in realized cash collections.
+| Metric | Value |
+| :--- | :--- |
+| Contracted (incl. GST) | {wo['total_contract_value_fmt']} ({wo['total_work_orders']} work orders) |
+| Contracted (excl. GST) | {wo['total_contract_value_excl_gst_fmt']} |
+| Billed | {wo['total_billed_fmt']} ({wo['billing_rate_pct']}% of contracted) |
+| Collected | {wo['total_collected_fmt']} ({wo['collection_rate_pct']}% of billed) |
+| Accounts receivable | {wo['total_ar_fmt']} |
+| Not yet billed | {wo['total_unbilled_fmt']} |
 
----
+#### Largest receivables
 
-#### 📊 Core Financial Metrics
+| Customer / project | Sector | Owner | Outstanding |
+| :--- | :--- | :--- | :--- |
+{rows}"""
 
-| Metric | Masked Value (INR) | Operational Benchmark |
-| :--- | :--- | :--- |
-| **Total Contract Value (TCV Incl. GST)** | **{wo_m['total_contract_value_fmt']}** | Across {wo_m['total_work_orders']} work orders |
-| **Total Contract Value (Excl. GST)** | **{wo_m['total_contract_value_excl_gst_fmt']}** | Base commercial order book |
-| **Total Invoiced / Billed Value** | **{wo_m['total_billed_fmt']}** | **{wo_m['billing_rate_pct']}%** Realization rate |
-| **Total Cash Collected** | **{wo_m['total_collected_fmt']}** | **{wo_m['collection_rate_pct']}%** Collection efficiency |
-| **Outstanding Accounts Receivable (AR)** | **{wo_m['total_ar_fmt']}** | Uncollected invoiced funds |
-| **Unbilled Project Backlog** | **{wo_m['total_unbilled_fmt']}** | Executed/ongoing pending invoicing |
 
----
-
-#### ⚠️ Top Overdue Accounts Receivable (AR)
-
-| Customer Code / Project | Sector | BD / KAM Owner | Outstanding AR | Status |
-| :--- | :--- | :--- | :--- | :--- |
-{ar_rows}
-
----
-
-#### 💡 Tactical Actions for Executive Leadership
-1. **AR Recovery**: Accelerate payment collections on top outstanding accounts representing **{wo_m['total_ar_fmt']}** in pending liquidity.
-2. **Invoice Acceleration**: Transition **{wo_m['total_unbilled_fmt']}** in unbilled delivery backlog to active billing cycles.
-"""
-
-    # 3. Operational & Stuck Projects Queries
-    elif any(k in q for k in ["stuck", "paused", "risk", "operation", "execution", "status", "bottleneck"]):
-        stuck_df = wo_df[wo_df["execution_status_category"] == "Stuck / Paused"]
-        stuck_rows = ""
-        for _, r in stuck_df.iterrows():
-            stuck_rows += f"| **{r['project_name']}** | {r['customer_code']} | {r['sector']} | {r['owner']} | {format_currency_inr(r['order_value_incl_gst'])} | {r['execution_status']} |\n"
-
-        return f"""### 🚨 Operational Health & Risk Radar
-
-#### 📌 Executive Overview
-- **Completed Projects**: **{wo_m['completed_count']}** work orders successfully delivered.
-- **Ongoing / Active Operations**: **{wo_m['ongoing_count']}** active survey/software missions.
-- **Stalled / Struck Projects**: **{wo_m['stuck_count']}** projects requiring immediate leadership intervention.
-- **Financial Exposure in Stuck Projects**: **{wo_m['stuck_contract_value_fmt']}**.
-
----
-
-#### 🔍 Projects Flagged as Stuck / Paused
-
-| Project Name | Customer Code | Sector | BD Owner | Contract Value | Execution Status |
+def _operations_section() -> str:
+    data, _, wo = _load_metrics()
+    work = data["work_orders_df"]
+    rows = "".join(
+        f"| {r['project_name']} | {r['customer_code']} | {r['sector']} | {r['owner']} | "
+        f"{format_currency_inr(r['order_value_incl_gst'])} | {r['execution_status']} |\n"
+        for _, r in work[work["execution_status_category"] == "Stuck / Paused"].iterrows())
+    table = f"""
+| Project | Customer | Sector | Owner | Value | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-{stuck_rows}
+{rows}""" if rows else "No work orders are marked stuck or paused."
+    return f"""### Delivery and risks
 
----
+- Completed: {wo['completed_count']} | Ongoing: {wo['ongoing_count']} | Not started: {wo['not_started_count']}
+- Stuck or paused: **{wo['stuck_count']}**, worth {wo['stuck_contract_value_fmt']}
 
-#### 🛠️ Operational Recommendations
-1. **Client Milestone Unblocking**: Convene with BD Owners (`OWNER_002`, `OWNER_003`) to unblock permissions and site access on stalled mining/renewables deliverables.
-2. **Scope Review**: Re-verify whether paused contracts can be partially billed for delivered milestones to mitigate revenue lock-up.
+{table}
 """
 
-    # 4. BD / KAM Owner Performance
-    elif any(k in q for k in ["owner", "bd", "kam", "sales team", "performance", "rep"]):
-        owner_df = pipe_m.get("owner_summary_df", pd.DataFrame())
-        owner_rows = ""
-        for _, r in owner_df.head(6).iterrows():
-            owner_rows += f"| **{r['owner']}** | {r['total_deals']} | {r['won_deals']} | {r['open_deals']} | {r['open_pipeline_val_fmt']} | {r['won_val_fmt']} |\n"
 
-        return f"""### 👥 BD / KAM Owner Commercial Scorecard
+def _owner_section() -> str:
+    _, pipe, _ = _load_metrics()
+    rows = "".join(
+        f"| {r['owner']} | {r['total_deals']} | {r['won_deals']} | {r['open_deals']} | "
+        f"{r['open_pipeline_val_fmt']} | {r['won_val_fmt']} |\n"
+        for _, r in pipe["owner_summary_df"].head(8).iterrows())
+    return f"""### Owner performance
 
-#### 📌 Performance Summary
-Sales pipeline ownership is distributed across **{len(owner_df)}** personnel codes, with **OWNER_003** and **OWNER_001** driving the majority of open volume and historical conversion.
-
----
-
-#### 📊 Rep Performance Table
-
-| BD / KAM Owner | Total Deals | Won Deals | Open Pipeline Deals | Open Pipeline Value | Closed Won Value |
+| Owner | Deals | Won | Open | Open value | Won value |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-{owner_rows}
+{rows}"""
 
----
 
-#### 💡 Commercial Leadership Insights
-- **Top Pipeline Driver**: OWNER_003 holds the largest active deal inventory. Ensure active assistance on contract negotiation closures.
-- **Conversion Coaching**: Rebalance lead allocation to optimize deal throughput across all BD personnel.
-"""
+def fallback_deterministic_synthesizer(user_query: str) -> str:
+    """Answer from the board data with fixed rules when the AI model is unavailable."""
+    words = _words(user_query)
+    sectors = []
+    for word, names in SECTOR_WORDS.items():
+        if word in words:
+            sectors += [n for n in names if n not in sectors]
 
-    # 5. Default Comprehensive Executive Summary
+    if sectors:
+        answer = "\n".join(_sector_section(s) for s in sectors)
+    elif words & {"stuck", "paused", "risk", "risks", "bottleneck", "bottlenecks", "execution", "operational"}:
+        answer = _operations_section()
+    elif words & {"owner", "owners", "bd", "kam", "rep", "reps", "team"}:
+        answer = _owner_section()
+    elif words & {"revenue", "financial", "billed", "billing", "collected", "collection", "cash",
+                  "receivable", "receivables", "ar", "gst"}:
+        answer = _finance_section()
+    elif words & {"pipeline", "deal", "deals", "sector", "sectors"}:
+        answer = _pipeline_section()
     else:
-        return f"""### 🚀 Skylark Drones — Executive Business Intelligence Brief
+        answer = "\n".join([_pipeline_section(), _finance_section()])
 
-#### 📌 High-Level Macro Summary
-- **Active Sales Pipeline**: **{pipe_m['total_open_pipeline_val_fmt']}** across **{pipe_m['open_deals_count']}** open opportunities (**{pipe_m['weighted_open_pipeline_val_fmt']}** probability-weighted).
-- **Execution & Revenue (TCV)**: **{wo_m['total_contract_value_fmt']}** contracted across **{wo_m['total_work_orders']}** work orders.
-- **Cash Collections**: **{wo_m['total_collected_fmt']}** collected (**{wo_m['collection_rate_pct']}%** of billed revenue).
-- **Outstanding Accounts Receivable**: **{wo_m['total_ar_fmt']}** pending collection.
-- **Operational Health**: **{wo_m['completed_count']}** completed, **{wo_m['ongoing_count']}** ongoing, **{wo_m['stuck_count']}** stalled projects.
+    if words & {"quarter", "month", "week", "year"}:
+        answer += "\n*These figures cover all dates on the boards; date filtering needs the AI model.*\n"
+    return answer
 
----
 
-#### 🎯 Key Business Verticals (Live Data)
-1. **Mining**: Core revenue generator with significant repeat monthly survey contracts.
-2. **Renewables**: High-growth solar/wind pipeline with strong conversion rates.
-3. **Powerline & Railways**: Long-cycle, high-ticket linear infrastructure inspection contracts.
-
----
-
-💡 *Ask a specific question like:*
-- *"How is our pipeline looking for renewables this quarter?"*
-- *"Show me all stuck projects and their financial exposure"*
-- *"What is our total AR and top overdue clients?"*
-- *"Compare BD owner performance on deals won vs revenue"*
-"""
+def fallback_briefing(briefing_type: str) -> str:
+    kind = _words(briefing_type)
+    if "financial" in kind:
+        sections = [_finance_section()]
+    elif "pipeline" in kind:
+        sections = [_pipeline_section(), _owner_section()]
+    elif "operational" in kind:
+        sections = [_operations_section()]
+    else:
+        sections = [_finance_section(), _pipeline_section(), _operations_section(), _owner_section()]
+    return f"## {briefing_type}\n\n" + "\n".join(sections)
 
 def run_agent_query(
     user_query: str,
@@ -539,6 +480,8 @@ def run_agent_query(
     model_name = openai_model or OPENAI_MODEL
 
     try:
+        if not key:
+            raise ValueError("No OpenAI API key")
         llm = ChatOpenAI(
             model=model_name,
             api_key=key,
@@ -601,12 +544,13 @@ def run_agent_query(
             "status": "success"
         }
 
-    except (RateLimitError, AuthenticationError, APIError, Exception) as e:
+    except Exception as e:
         # Fallback to deterministic executive synthesizer
-        fallback_answer = fallback_deterministic_synthesizer(user_query)
+        fallback_answer = ("> Answered by built-in rules, not the AI model.\n\n"
+                           + fallback_deterministic_synthesizer(user_query))
         return {
             "answer": fallback_answer,
-            "tools_used": [{"tool": "deterministic_analytics_engine", "args": {"reason": f"OpenAI API Notice: {str(e)}"}}],
+            "tools_used": [{"tool": "deterministic_analytics_engine", "args": {"reason": f"AI model unavailable ({type(e).__name__})"}}],
             "engine": "deterministic_fallback",
             "notice": f"OpenAI API status ({type(e).__name__}): Operating in high-precision Deterministic BI Engine mode.",
             "status": "success"
@@ -634,5 +578,7 @@ def generate_leadership_briefing(
     """
 
     res = run_agent_query(prompt, openai_api_key=openai_api_key)
+    if res["engine"] == "deterministic_fallback":
+        return "> Built from board data by fixed rules, not the AI model.\n\n" + fallback_briefing(briefing_type)
     return res["answer"]
 
